@@ -139,9 +139,9 @@ const CMD_CHAR = 'd44bc439-abfd-45a2-b575-925416129600';
 const NOTIFY_CHAR = 'd44bc439-abfd-45a2-b575-925416129601';
 // The service UUID isn't documented in the sources I found, so ask for every
 // likely one and then search whatever the tree exposes for the command characteristic.
-const SERVICES = [0xfff0, 0xae00, 0xffe0, 0xfee0, 0x1800, 0x180a,
-  'd44bc439-abfd-45a2-b575-925416129600', 'd44bc439-abfd-45a2-b575-925416129601',
-  'd44bc439-abfd-45a2-b575-925416129610', 'd44bc439-abfd-45a2-b575-925416129620'];
+const SERVICE = '0000fff0-0000-1000-8000-00805f9b34fb';   // confirmed with nRF Connect
+const SERVICES = [SERVICE];
+const errText = e => (e && (e.name ? e.name + ': ' : '') + (e.message || '')) || String(e);
 
 const $ = id => document.getElementById(id);
 const logEl = $('log');
@@ -166,49 +166,51 @@ function send(packet, label) {
       log('sent ' + label);
     } catch (e) {
       try { await cmdChar.writeValue(packet); log('sent ' + label + ' (with response)'); }
-      catch (e2) { log('write failed: ' + e2.message); }
+      catch (e2) { log('write failed: ' + errText(e2)); }
     }
     await new Promise(r => setTimeout(r, 40));
   });
   return queue;
 }
 
-async function connect() {
-  device = await navigator.bluetooth.requestDevice({
-    filters: [{ namePrefix: 'IDL-' }, { namePrefix: 'ULK-' }, { namePrefix: 'ISP-' }],
-    optionalServices: SERVICES,
-  });
-  device.addEventListener('gattserverdisconnected', () => { cmdChar = null; setConnected(false, 'Disconnected'); log('disconnected'); });
-  setConnected(false, 'Connecting to ' + device.name + '...');
-  const server = await device.gatt.connect();
-  log('connected to ' + device.name);
-  const services = await server.getPrimaryServices();
-  cmdChar = null;
-  for (const svc of services) {
-    log('service ' + svc.uuid);
-    try {
-      const chars = await svc.getCharacteristics();
-      for (const c of chars) {
-        log('  char ' + c.uuid);
-        if (c.uuid === CMD_CHAR) cmdChar = c;
-        if (c.uuid === NOTIFY_CHAR) {
-          try {
-            await c.startNotifications();
-            c.addEventListener('characteristicvaluechanged', e => log('notify ' + hex(new Uint8Array(e.target.value.buffer))));
-          } catch (e) { log('  (notify unavailable)'); }
-        }
-      }
-    } catch (e) { log('  (cannot read chars: ' + e.message + ')'); }
+async function pickDevice() {
+  try {
+    return await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'IDL-' }, { namePrefix: 'ULK-' }, { namePrefix: 'ISP-' }],
+      optionalServices: SERVICES,
+    });
+  } catch (e) {
+    if (e && e.name === 'NotFoundError') throw e;       // user cancelled or nothing found
+    log('filtered scan failed (' + errText(e) + '), trying an unfiltered scan');
+    return await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: SERVICES });
   }
-  if (!cmdChar) { setConnected(false, 'Connected, but command channel not found'); log('Send me this log so I can fix the UUIDs.'); return; }
-  setConnected(true, 'Connected: ' + device.name);
+}
+
+async function connect() {
+  log('scanning...');
+  device = await pickDevice();
+  device.addEventListener('gattserverdisconnected', () => { cmdChar = null; setConnected(false, 'Disconnected'); log('disconnected'); });
+  setConnected(false, 'Connecting to ' + (device.name || 'device') + '...');
+  log('selected ' + (device.name || '(no name)'));
+  const server = await device.gatt.connect();
+  log('connected');
+  const svc = await server.getPrimaryService(SERVICE);
+  log('found service fff0');
+  cmdChar = await svc.getCharacteristic(CMD_CHAR);
+  log('found command channel');
+  try {
+    const n = await svc.getCharacteristic(NOTIFY_CHAR);
+    await n.startNotifications();
+    n.addEventListener('characteristicvaluechanged', e => log('notify ' + hex(new Uint8Array(e.target.value.buffer))));
+  } catch (e) { log('(notifications unavailable: ' + errText(e) + ')'); }
+  setConnected(true, 'Connected: ' + (device.name || 'tree'));
 }
 
 $('connect').onclick = async () => {
   try {
     if (device && device.gatt.connected) { device.gatt.disconnect(); return; }
     await connect();
-  } catch (e) { setConnected(false, 'Not connected'); log('error: ' + e.message); }
+  } catch (e) { setConnected(false, 'Not connected'); log('error: ' + errText(e)); }
 };
 $('on').onclick  = () => send(cmdOn(), 'ON');
 $('off').onclick = () => send(cmdOff(), 'OFF');
