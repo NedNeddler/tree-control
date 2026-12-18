@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tree Control</title>
+<meta name="claude:search" content="A small phone-friendly remote for Bluetooth LED Christmas tree lights. Connect over Web Bluetooth, then switch the lights on or off, pick a color, and set brightness and speed. Dark theme with large buttons, like a simple smart-light remote.">
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --bg:#0b1220; --card:#141d31; --line:#26324d; --text:#e8eefc; --mute:#8d9bbd; --accent:#4cc38a; --red:#e5484d; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; padding:max(16px, env(safe-area-inset-top)) 16px 32px; background:var(--bg); color:var(--text); font:16px/1.4 -apple-system, system-ui, sans-serif; }
+  h1 { font-size:22px; margin:4px 0 2px; }
+  .sub { color:var(--mute); font-size:14px; margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; }
+  .row { display:flex; gap:10px; align-items:center; }
+  .row > * { flex:1; }
+  button { appearance:none; border:0; border-radius:12px; padding:14px; font:600 16px inherit; color:var(--text); background:#223152; }
+  button:active { transform:scale(.98); }
+  button.primary { background:var(--accent); color:#06231a; }
+  button.off { background:#3a2230; }
+  button:disabled { opacity:.4; }
+  label { display:block; color:var(--mute); font-size:13px; margin:0 0 6px; text-transform:uppercase; letter-spacing:.05em; }
+  input[type=range] { width:100%; accent-color:var(--accent); height:32px; }
+  input[type=color] { width:100%; height:52px; border:0; border-radius:12px; background:none; padding:0; }
+  .swatches { display:grid; grid-template-columns:repeat(6,1fr); gap:10px; margin-top:12px; }
+  .sw { aspect-ratio:1; border-radius:50%; border:2px solid #ffffff22; padding:0; }
+  #status { display:flex; align-items:center; gap:8px; margin-bottom:12px; color:var(--mute); font-size:14px; }
+  #dot { width:10px; height:10px; border-radius:50%; background:var(--red); }
+  #dot.on { background:var(--accent); }
+  #log { font:12px/1.5 ui-monospace, Menlo, monospace; color:var(--mute); white-space:pre-wrap; max-height:180px; overflow:auto; }
+  .warn { font-size:13px; color:#e9b44c; margin-top:8px; }
+</style>
+</head>
+<body>
+<h1>Tree Control</h1>
+<div class="sub">iDeal LED trees (IDL-/ULK-) over Bluetooth</div>
+
+<div class="card">
+  <div id="status"><span id="dot"></span><span id="statusText">Not connected</span></div>
+  <button class="primary" id="connect" style="width:100%">Connect to tree</button>
+  <div class="warn" id="support" hidden>This browser has no Web Bluetooth. Open this page in Bluefy (iPhone) or Chrome (Android). Safari will not work.</div>
+  <div class="warn">Close the iDeal LED app first. The tree accepts one connection at a time.</div>
+</div>
+
+<div class="card">
+  <div class="row">
+    <button id="on" disabled>On</button>
+    <button id="off" class="off" disabled>Off</button>
+  </div>
+</div>
+
+<div class="card">
+  <label>Color</label>
+  <input type="color" id="color" value="#ff0000" disabled>
+  <div class="swatches" id="swatches"></div>
+</div>
+
+<div class="card">
+  <label>Brightness <span id="bv">100</span>%</label>
+  <input type="range" id="bright" min="1" max="100" value="100" disabled>
+  <label style="margin-top:14px">Speed <span id="sv">50</span></label>
+  <input type="range" id="speed" min="0" max="100" value="50" disabled>
+</div>
+
+<div class="card">
+  <label>Log</label>
+  <div id="log"></div>
+</div>
+
+<script>
+// ---- AES-128 ECB (encrypt only), no dependencies -------------------------
+// The tree's firmware expects every command as one 16-byte AES-ECB block.
+const KEY = Uint8Array.from([0x34,0x52,0x2A,0x5B,0x7A,0x6E,0x49,0x2C,0x08,0x09,0x0A,0x9D,0x8D,0x2A,0x23,0xF8]);
+const SBOX = new Uint8Array(256);
+(function initSbox(){
+  let p = 1, q = 1;
+  do {
+    p = p ^ ((p << 1) & 0xff) ^ (p & 0x80 ? 0x1b : 0);
+    q ^= q << 1; q ^= q << 2; q ^= q << 4; q &= 0xff; if (q & 0x80) q ^= 0x09;
+    const x = q ^ ((q<<1)|(q>>7)) ^ ((q<<2)|(q>>6)) ^ ((q<<3)|(q>>5)) ^ ((q<<4)|(q>>4));
+    SBOX[p] = (x ^ 0x63) & 0xff;
+  } while (p !== 1);
+  SBOX[0] = 0x63;
+})();
+const xtime = a => ((a << 1) ^ (a & 0x80 ? 0x1b : 0)) & 0xff;
+function expandKey(key) {
+  const w = new Uint8Array(176); w.set(key);
+  let rcon = 1;
+  for (let i = 16; i < 176; i += 4) {
+    let t = w.slice(i - 4, i);
+    if (i % 16 === 0) {
+      t = Uint8Array.from([SBOX[t[1]] ^ rcon, SBOX[t[2]], SBOX[t[3]], SBOX[t[0]]]);
+      rcon = xtime(rcon);
+    }
+    for (let j = 0; j < 4; j++) w[i + j] = w[i - 16 + j] ^ t[j];
+  }
+  return w;
+}
+const RK = expandKey(KEY);
+function aesEncryptBlock(block) {
+  const s = Uint8Array.from(block);
+  const addKey = r => { for (let i = 0; i < 16; i++) s[i] ^= RK[r * 16 + i]; };
+  addKey(0);
+  for (let r = 1; r <= 10; r++) {
+    for (let i = 0; i < 16; i++) s[i] = SBOX[s[i]];
+    // ShiftRows (state is column-major)
+    const t = s.slice();
+    for (let c = 0; c < 4; c++) for (let rr = 0; rr < 4; rr++) s[c * 4 + rr] = t[((c + rr) % 4) * 4 + rr];
+    if (r < 10) {
+      for (let c = 0; c < 4; c++) {
+        const a = s.slice(c * 4, c * 4 + 4);
+        const x = a[0] ^ a[1] ^ a[2] ^ a[3];
+        s[c*4]   = a[0] ^ x ^ xtime(a[0] ^ a[1]);
+        s[c*4+1] = a[1] ^ x ^ xtime(a[1] ^ a[2]);
+        s[c*4+2] = a[2] ^ x ^ xtime(a[2] ^ a[3]);
+        s[c*4+3] = a[3] ^ x ^ xtime(a[3] ^ a[0]);
+      }
+    }
+    addKey(r);
+  }
+  return s;
+}
+
+// ---- Packets (TYPE1 command set: trees and curtains) ---------------------
+const ascii = s => Array.from(s, c => c.charCodeAt(0));
+function pack(bytes) {            // zero-pad to one 16-byte block, then encrypt
+  const b = new Uint8Array(16); b.set(bytes);
+  return aesEncryptBlock(b);
+}
+const cmdOn    = () => pack([6, ...ascii('LEDON')]);
+const cmdOff   = () => pack([6, ...ascii('LEDOFF')]);
+const cmdColor = (r, g, b) => pack([7, ...ascii('COLO'), g, r, b]);   // note: G R B order
+const cmdLight = v => pack([6, ...ascii('LIGHT'), Math.max(1, Math.min(100, v))]);
+const cmdSpeed = v => pack([6, ...ascii('SPEED'), Math.max(0, Math.min(100, v))]);
+
+// ---- Bluetooth -----------------------------------------------------------
+const CMD_CHAR = 'd44bc439-abfd-45a2-b575-925416129600';
+const NOTIFY_CHAR = 'd44bc439-abfd-45a2-b575-925416129601';
+// The service UUID isn't documented in the sources I found, so ask for every
+// likely one and then search whatever the tree exposes for the command characteristic.
+const SERVICES = [0xfff0, 0xae00, 0xffe0, 0xfee0, 0x1800, 0x180a,
+  'd44bc439-abfd-45a2-b575-925416129600', 'd44bc439-abfd-45a2-b575-925416129601',
+  'd44bc439-abfd-45a2-b575-925416129610', 'd44bc439-abfd-45a2-b575-925416129620'];
+
+const $ = id => document.getElementById(id);
+const logEl = $('log');
+const log = m => { logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; };
+const hex = u8 => Array.from(u8, b => b.toString(16).padStart(2, '0')).join(' ');
+
+let device = null, cmdChar = null, queue = Promise.resolve();
+
+function setConnected(ok, text) {
+  $('dot').classList.toggle('on', ok);
+  $('statusText').textContent = text;
+  for (const id of ['on','off','color','bright','speed']) $(id).disabled = !ok;
+  $('connect').textContent = ok ? 'Disconnect' : 'Connect to tree';
+}
+
+function send(packet, label) {
+  queue = queue.then(async () => {
+    if (!cmdChar) return;
+    try {
+      if (cmdChar.writeValueWithoutResponse) await cmdChar.writeValueWithoutResponse(packet);
+      else await cmdChar.writeValue(packet);
+      log('sent ' + label);
+    } catch (e) {
+      try { await cmdChar.writeValue(packet); log('sent ' + label + ' (with response)'); }
+      catch (e2) { log('write failed: ' + e2.message); }
+    }
+    await new Promise(r => setTimeout(r, 40));
+  });
+  return queue;
+}
+
+async function connect() {
+  device = await navigator.bluetooth.requestDevice({
+    filters: [{ namePrefix: 'IDL-' }, { namePrefix: 'ULK-' }, { namePrefix: 'ISP-' }],
+    optionalServices: SERVICES,
+  });
+  device.addEventListener('gattserverdisconnected', () => { cmdChar = null; setConnected(false, 'Disconnected'); log('disconnected'); });
+  setConnected(false, 'Connecting to ' + device.name + '...');
+  const server = await device.gatt.connect();
+  log('connected to ' + device.name);
+  const services = await server.getPrimaryServices();
+  cmdChar = null;
+  for (const svc of services) {
+    log('service ' + svc.uuid);
+    try {
+      const chars = await svc.getCharacteristics();
+      for (const c of chars) {
+        log('  char ' + c.uuid);
+        if (c.uuid === CMD_CHAR) cmdChar = c;
+        if (c.uuid === NOTIFY_CHAR) {
+          try {
+            await c.startNotifications();
+            c.addEventListener('characteristicvaluechanged', e => log('notify ' + hex(new Uint8Array(e.target.value.buffer))));
+          } catch (e) { log('  (notify unavailable)'); }
+        }
+      }
+    } catch (e) { log('  (cannot read chars: ' + e.message + ')'); }
+  }
+  if (!cmdChar) { setConnected(false, 'Connected, but command channel not found'); log('Send me this log so I can fix the UUIDs.'); return; }
+  setConnected(true, 'Connected: ' + device.name);
+}
+
+$('connect').onclick = async () => {
+  try {
+    if (device && device.gatt.connected) { device.gatt.disconnect(); return; }
+    await connect();
+  } catch (e) { setConnected(false, 'Not connected'); log('error: ' + e.message); }
+};
+$('on').onclick  = () => send(cmdOn(), 'ON');
+$('off').onclick = () => send(cmdOff(), 'OFF');
+
+const hexToRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const sendColor = h => { const [r, g, b] = hexToRgb(h); send(cmdColor(r, g, b), 'color ' + h); };
+let colorTimer;
+$('color').oninput = e => { clearTimeout(colorTimer); colorTimer = setTimeout(() => sendColor(e.target.value), 80); };
+['#ff0000','#ff8000','#ffff00','#00ff00','#00c8ff','#0000ff','#8000ff','#ff00aa','#ffffff','#ffd9a0','#ff3030','#30ff90'].slice(0, 12).forEach(h => {
+  const b = document.createElement('button');
+  b.className = 'sw'; b.style.background = h;
+  b.onclick = () => { $('color').value = h; sendColor(h); };
+  $('swatches').appendChild(b);
+});
+$('swatches').style.gridTemplateColumns = 'repeat(6,1fr)';
+
+let bTimer, sTimer;
+$('bright').oninput = e => { $('bv').textContent = e.target.value; clearTimeout(bTimer); bTimer = setTimeout(() => send(cmdLight(+e.target.value), 'brightness ' + e.target.value), 100); };
+$('speed').oninput  = e => { $('sv').textContent = e.target.value; clearTimeout(sTimer); sTimer = setTimeout(() => send(cmdSpeed(+e.target.value), 'speed ' + e.target.value), 100); };
+
+if (!navigator.bluetooth) { $('support').hidden = false; $('connect').disabled = true; }
+</script>
+</body>
+</html>
