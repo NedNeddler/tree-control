@@ -69,6 +69,23 @@
 </div>
 
 <div class="card">
+  <label>Smooth fade</label>
+  <select id="fadePalette">
+    <option value="rainbow">Rainbow</option>
+    <option value="warm">Warm</option>
+    <option value="ice">Ice blue</option>
+    <option value="pink">Pink and purple</option>
+    <option value="xmas">Red and green</option>
+  </select>
+  <label style="margin-top:14px">Seconds per color <span id="fv">4</span></label>
+  <input type="range" id="fadeSecs" min="1" max="15" value="4">
+  <div class="row" style="margin-top:12px">
+    <button id="fadeBtn" class="primary" disabled>Start fade</button>
+  </div>
+  <div class="hint">Runs from this page, so keep Bluefy open and the screen on. Your phone sends the colors many times a second.</div>
+</div>
+
+<div class="card">
   <label>Presets</label>
   <div class="presets" id="presets"></div>
   <div class="row" style="margin-top:12px">
@@ -176,7 +193,8 @@ let device = null, cmdChar = null, dataChar = null, queue = Promise.resolve();
 function setConnected(ok, text) {
   $('dot').classList.toggle('on', ok);
   $('statusText').textContent = text;
-  for (const id of ['on','off','color','bright','speed','nextStyle']) $(id).disabled = !ok;
+  for (const id of ['on','off','color','bright','speed','nextStyle','fadeBtn']) $(id).disabled = !ok;
+  if (!ok) stopFade();
   document.querySelectorAll('.presets button').forEach(b => b.disabled = !ok);
   $('connect').textContent = ok ? 'Disconnect' : 'Connect to tree';
 }
@@ -357,6 +375,56 @@ for (const name of Object.keys(PRESETS)) {
   b.onclick = () => runPreset(name);
   $('presets').appendChild(b);
 }
+
+// ---- Smooth fade: stream COLO updates from the page ------------------------
+const FADES = {
+  rainbow: [[255,40,40],[255,150,30],[255,230,60],[60,230,90],[50,190,255],[90,90,255],[200,70,255]],
+  warm:    [[255,150,40],[255,100,20],[255,190,110],[255,120,60]],
+  ice:     [[140,215,255],[40,150,255],[200,240,255],[20,90,255]],
+  pink:    [[255,60,170],[200,60,255],[255,120,210],[140,40,255]],
+  xmas:    [[255,30,30],[30,220,60],[255,200,120]],
+};
+let fadeTimer = null, wakeLock = null, writing = false;
+const lerp = (a, b, t) => Math.round(a + (b - a) * t);
+const ease = t => t * t * (3 - 2 * t);
+
+async function startFade() {
+  if (!cmdChar) return;
+  stopFade();
+  await queue;
+  try { await write(cmdChar, cmdOn()); await sleep(60); await write(cmdChar, cmdLight(+$('bright').value || 10)); } catch (e) { log('fade start failed: ' + errText(e)); return; }
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+  const t0 = performance.now();
+  let last = '';
+  fadeTimer = setInterval(async () => {
+    if (!cmdChar) return stopFade();
+    if (writing) return;                       // never pile up writes
+    const pal = FADES[$('fadePalette').value], secs = +$('fadeSecs').value;
+    const pos = (performance.now() - t0) / 1000 / secs;
+    const i = Math.floor(pos) % pal.length, a = pal[i], b = pal[(i + 1) % pal.length], t = ease(pos % 1);
+    const r = lerp(a[0], b[0], t), g = lerp(a[1], b[1], t), bl = lerp(a[2], b[2], t);
+    const key = r + ',' + g + ',' + bl;
+    if (key === last) return;
+    last = key; writing = true;
+    try { await write(cmdChar, cmdColor(r, g, bl)); } catch (e) { log('fade write failed: ' + errText(e)); }
+    writing = false;
+  }, 50);
+  $('fadeBtn').textContent = 'Stop fade';
+  log('smooth fade started');
+}
+function stopFade() {
+  if (!fadeTimer) return;
+  clearInterval(fadeTimer); fadeTimer = null;
+  try { wakeLock?.release(); } catch {}
+  wakeLock = null;
+  $('fadeBtn').textContent = 'Start fade';
+  log('smooth fade stopped');
+}
+$('fadeBtn').onclick = () => fadeTimer ? stopFade() : startFade();
+$('fadeSecs').oninput = e => { $('fv').textContent = e.target.value; };
+// Any other control stops the fade so they don't fight.
+for (const id of ['on','off','color','swatches','presets','nextStyle']) $(id).addEventListener('click', stopFade, true);
+$('color').addEventListener('input', stopFade, true);
 
 if (!navigator.bluetooth) { $('support').hidden = false; $('connect').disabled = true; }
 </script>
