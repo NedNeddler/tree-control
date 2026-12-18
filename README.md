@@ -2,7 +2,10 @@
 
 A single-page Web Bluetooth remote for iDeal LED Christmas trees (Bluetooth names starting `IDL-`, `ULK-` or `ISP-`).
 
-Current features: connect, on/off, color picker with presets, brightness, speed, and a log of what the page sends.
+Two parts:
+
+- **`index.html`**, a web remote for your phone: on/off, colors, brightness, speed, animated presets (Ice sparkle, Warm sparkle, Color fade, Pink fire) and a log.
+- **`bridge/`**, a small Python program for an always-on computer near the tree: a daily on/off schedule and Alexa voice control.
 
 ## Use it
 
@@ -26,9 +29,25 @@ The tree speaks the "TYPE1" command set: each command is a 16-byte block, zero p
 
 The AES implementation is included in the page, so it has no dependencies. It was checked against Node's built-in AES and against encrypted bytes captured from a real tree.
 
+## Bridge: schedule and Alexa
+
+Needs a computer that stays on, has Bluetooth, sits within Bluetooth range of the tree, and is on the same Wi-Fi as your Echo. Python 3.11 or newer.
+
+```
+cd bridge
+pip install -r requirements.txt
+python tree_bridge.py
+```
+
+Edit `bridge/config.toml` for the on/off times, the preset to start with, and the Alexa device names. Then say **"Alexa, discover devices"**. Each entry shows up as a smart plug: "Alexa, turn on Christmas tree", "Alexa, turn on ice sparkle". Turning any of them off turns the tree off.
+
+The tree accepts one Bluetooth connection at a time. The bridge connects only when it has something to send and lets go after 20 seconds, so the web page still works in between.
+
+Alexa support uses [Fauxmo](https://github.com/n8henrie/fauxmo), which emulates Belkin WeMo plugs on your local network. No Amazon skill or account linking is needed. On/off only: Alexa can't set brightness or colors through it.
+
 ## Status
 
-Untested on hardware so far. Not yet built: effects, timers, picture mode, sound sync, Alexa bridge.
+Connect, on/off, color and brightness confirmed by the owner on an `IDL-` tree. Presets, picture upload and the bridge are not yet tested on hardware. The app's animation styles have no names, so each preset's style is a guess: use "Try next style" on the page to find the right one, then copy that mode number into `PRESETS` in `bridge/tree_core.py`.
 
 ## Credits
 

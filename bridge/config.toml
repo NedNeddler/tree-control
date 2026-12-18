@@ -1,0 +1,24 @@
+# Your tree's Bluetooth name (from nRF Connect)
+[tree]
+name = "IDL-8A6487"
+
+# Daily on/off window. Times are 24-hour, local time of the bridge computer.
+# A window that crosses midnight (18:00 to 01:00) works.
+[schedule]
+enabled = true
+on = "18:00"
+off = "01:00"
+preset = ""          # leave empty for plain on, or e.g. "warm sparkle"
+
+# Each device appears in the Alexa app as a smart plug.
+# "Alexa, turn on Christmas tree" / "Alexa, turn on ice sparkle".
+# Turning any of them off turns the tree off.
+# Actions: power, ice sparkle, warm sparkle, color fade, pink fire
+[alexa]
+devices = [
+  { name = "Christmas tree", action = "power" },
+  { name = "Ice sparkle",    action = "ice sparkle" },
+  { name = "Warm sparkle",   action = "warm sparkle" },
+  { name = "Color fade",     action = "color fade" },
+  { name = "Pink fire",      action = "pink fire" },
+]

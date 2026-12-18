@@ -30,6 +30,11 @@
   #dot.on { background:var(--accent); }
   #log { font:12px/1.5 ui-monospace, Menlo, monospace; color:var(--mute); white-space:pre-wrap; max-height:180px; overflow:auto; }
   .warn { font-size:13px; color:#e9b44c; margin-top:8px; }
+  .presets { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .presets button { padding:16px 10px; }
+  .presets button.active { outline:2px solid var(--accent); }
+  select { width:100%; padding:12px; border-radius:12px; background:#223152; color:var(--text); border:0; font:16px inherit; }
+  .hint { color:var(--mute); font-size:13px; margin-top:8px; }
 </style>
 </head>
 <body>
@@ -61,6 +66,24 @@
   <input type="range" id="bright" min="1" max="100" value="100" disabled>
   <label style="margin-top:14px">Speed <span id="sv">50</span></label>
   <input type="range" id="speed" min="0" max="100" value="50" disabled>
+</div>
+
+<div class="card">
+  <label>Presets</label>
+  <div class="presets" id="presets"></div>
+  <div class="row" style="margin-top:12px">
+    <button id="nextStyle" disabled>Try next style</button>
+  </div>
+  <div class="hint" id="styleInfo">Pick a preset, then use "Try next style" until it looks right. Your choice is remembered on this phone.</div>
+</div>
+
+<div class="card">
+  <label>Fire motion</label>
+  <select id="fireMode">
+    <option value="2">Flicker (blink)</option>
+    <option value="5">Rise (move up)</option>
+    <option value="1">Still</option>
+  </select>
 </div>
 
 <div class="card">
@@ -148,12 +171,13 @@ const logEl = $('log');
 const log = m => { logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; };
 const hex = u8 => Array.from(u8, b => b.toString(16).padStart(2, '0')).join(' ');
 
-let device = null, cmdChar = null, queue = Promise.resolve();
+let device = null, cmdChar = null, dataChar = null, queue = Promise.resolve();
 
 function setConnected(ok, text) {
   $('dot').classList.toggle('on', ok);
   $('statusText').textContent = text;
-  for (const id of ['on','off','color','bright','speed']) $(id).disabled = !ok;
+  for (const id of ['on','off','color','bright','speed','nextStyle']) $(id).disabled = !ok;
+  document.querySelectorAll('.presets button').forEach(b => b.disabled = !ok);
   $('connect').textContent = ok ? 'Disconnect' : 'Connect to tree';
 }
 
@@ -198,10 +222,11 @@ async function connect() {
   log('found service fff0');
   cmdChar = await svc.getCharacteristic(CMD_CHAR);
   log('found command channel');
+  try { dataChar = await svc.getCharacteristic('d44bc439-abfd-45a2-b575-92541612960a'); } catch (e) { log('(picture channel missing)'); }
   try {
     const n = await svc.getCharacteristic(NOTIFY_CHAR);
     await n.startNotifications();
-    n.addEventListener('characteristicvaluechanged', e => log('notify ' + hex(new Uint8Array(e.target.value.buffer))));
+    n.addEventListener('characteristicvaluechanged', e => { onNotify(); log('notify ' + hex(new Uint8Array(e.target.value.buffer))); });
   } catch (e) { log('(notifications unavailable: ' + errText(e) + ')'); }
   setConnected(true, 'Connected: ' + (device.name || 'tree'));
 }
@@ -230,6 +255,108 @@ $('swatches').style.gridTemplateColumns = 'repeat(6,1fr)';
 let bTimer, sTimer;
 $('bright').oninput = e => { $('bv').textContent = e.target.value; clearTimeout(bTimer); bTimer = setTimeout(() => send(cmdLight(+e.target.value), 'brightness ' + e.target.value), 100); };
 $('speed').oninput  = e => { $('sv').textContent = e.target.value; clearTimeout(sTimer); sTimer = setTimeout(() => send(cmdSpeed(+e.target.value), 'speed ' + e.target.value), 100); };
+
+
+// ---- Effects, presets, picture -------------------------------------------
+const EFFECT_MODES = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12];   // the app's 11 styles (9 is unused)
+const PRESETS = {
+  'Ice sparkle':  { mode: 4, speed: 60, bright: 80, colors: [[150,220,255],[60,170,255],[210,245,255],[0,120,255],[255,255,255]], bg: 'linear-gradient(135deg,#9fdcff,#2a8cff)' },
+  'Warm sparkle': { mode: 4, speed: 60, bright: 80, colors: [[255,170,60],[255,130,25],[255,205,130],[255,110,10]], bg: 'linear-gradient(135deg,#ffcf86,#ff8a1a)' },
+  'Color fade':   { mode: 2, speed: 30, bright: 70, colors: [[255,60,60],[255,160,40],[255,230,80],[80,230,120],[70,200,255],[110,110,255],[200,90,255]], bg: 'linear-gradient(135deg,#ff6b6b,#ffd34d,#5fe08a,#5fb8ff,#b46bff)' },
+  'Pink fire':    { fire: true, bg: 'linear-gradient(0deg,#c8005a,#ff2896 60%,#ffb0dc)' },
+};
+const store = { get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+                set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+let current = null;
+
+// Acks arrive as notifications; wait for one (or move on after a timeout).
+let ackWaiter = null;
+function onNotify() { if (ackWaiter) { const w = ackWaiter; ackWaiter = null; w(); } }
+const nextAck = (ms = 1000) => new Promise(r => { ackWaiter = r; setTimeout(() => { if (ackWaiter === r) { ackWaiter = null; r(); } }, ms); });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function write(char, packet) {
+  try { await char.writeValueWithoutResponse(packet); } catch { await char.writeValue(packet); }
+}
+
+function effFrames(mode, colors) {           // 0E 'EFF' mode count (index<<4|n) RGB x3
+  const out = [];
+  for (let i = 0, idx = 0; i < colors.length; i += 3, idx++) {
+    const chunk = colors.slice(i, i + 3);
+    const p = [14, ...ascii('EFF'), mode, colors.length, (idx << 4) | chunk.length];
+    chunk.forEach(c => p.push(...c));
+    out.push(pack(p));
+  }
+  return out;
+}
+
+function runPreset(name) {
+  const p = PRESETS[name];
+  current = name;
+  document.querySelectorAll('.presets button').forEach(b => b.classList.toggle('active', b.dataset.name === name));
+  $('nextStyle').disabled = !cmdChar || !!p.fire;
+  if (p.fire) return sendFire();
+  const mode = store.get('mode:' + name, p.mode);
+  $('styleInfo').textContent = name + ': style ' + (EFFECT_MODES.indexOf(mode) + 1) + ' of ' + EFFECT_MODES.length;
+  queue = queue.then(async () => {
+    if (!cmdChar) return;
+    await write(cmdChar, cmdOn()); await sleep(60);
+    for (const f of effFrames(mode, p.colors)) { const a = nextAck(); await write(cmdChar, f); await a; }
+    await sleep(60); await write(cmdChar, cmdLight(p.bright));
+    await sleep(60); await write(cmdChar, cmdSpeed(p.speed));
+    $('bright').value = p.bright; $('bv').textContent = p.bright;
+    $('speed').value = p.speed; $('sv').textContent = p.speed;
+    log('preset ' + name + ' (mode ' + mode + ')');
+  }).catch(e => log('preset failed: ' + errText(e)));
+}
+
+$('nextStyle').onclick = () => {
+  if (!current || PRESETS[current].fire) return;
+  const mode = store.get('mode:' + current, PRESETS[current].mode);
+  const next = EFFECT_MODES[(EFFECT_MODES.indexOf(mode) + 1) % EFFECT_MODES.length];
+  store.set('mode:' + current, next);
+  runPreset(current);
+};
+
+function firePicture() {                     // 20 x 20 grid, G R B, column by column, row 0 on top
+  const heights = [5,7,4,8,6,5,7,9,6,4,6,8,5,7,4,6,8,5,7,6], d = [];
+  for (let c = 0; c < 20; c++) for (let r = 0; r < 20; r++) {
+    const depth = 19 - r, h = heights[c];
+    const rgb = depth >= h ? [0,0,0] : depth >= h - 2 ? [255,120,200] : depth >= h - 4 ? [255,40,150] : [200,0,90];
+    d.push(rgb[1], rgb[0], rgb[2]);
+  }
+  return Uint8Array.from(d);
+}
+
+function sendFire() {
+  const mode = +$('fireMode').value;
+  queue = queue.then(async () => {
+    if (!cmdChar || !dataChar) { log('picture channel not found'); return; }
+    const data = firePicture();
+    log('sending fire picture...');
+    await write(cmdChar, cmdOn()); await sleep(60);
+    let a = nextAck(); await write(cmdChar, pack([7, ...ascii('DATS'), 1, data.length >> 8, data.length & 255])); await a;
+    for (let i = 0, idx = 0; i < data.length; i += 18, idx++) {
+      const chunk = data.slice(i, i + 18), f = new Uint8Array(20);
+      f[0] = chunk.length + 1; f[1] = idx; f.set(chunk, 2);
+      a = nextAck(); await write(dataChar, f); await a;
+    }
+    a = nextAck(); await write(cmdChar, pack([5, ...ascii('DATCP')])); await a;
+    await sleep(50); await write(cmdChar, pack([5, ...ascii('MODE'), mode]));
+    await sleep(50); await write(cmdChar, cmdSpeed(40));
+    await sleep(50); await write(cmdChar, cmdLight(90));
+    log('fire sent (motion ' + mode + ')');
+  }).catch(e => log('fire failed: ' + errText(e)));
+}
+$('fireMode').onchange = () => { if (current === 'Pink fire') sendFire(); };
+
+for (const name of Object.keys(PRESETS)) {
+  const b = document.createElement('button');
+  b.textContent = name; b.dataset.name = name; b.disabled = true;
+  b.style.background = PRESETS[name].bg; b.style.color = '#0b1220';
+  b.onclick = () => runPreset(name);
+  $('presets').appendChild(b);
+}
 
 if (!navigator.bluetooth) { $('support').hidden = false; $('connect').disabled = true; }
 </script>
