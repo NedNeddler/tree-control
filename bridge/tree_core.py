@@ -44,18 +44,18 @@ EFFECT_MODES = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12]
 # Presets: an animation style with our own colours. "mode" is our best guess
 # and is tuned on the real tree (the web page has a "Try next style" button).
 PRESETS = {
-    "ice sparkle": {"mode": 4, "speed": 60, "brightness": 80,
+    "ice sparkle": {"mode": 4, "speed": 60, "brightness": 10,
                     "colors": [(150, 220, 255), (60, 170, 255), (210, 245, 255), (0, 120, 255), (255, 255, 255)]},
-    "warm sparkle": {"mode": 4, "speed": 60, "brightness": 80,
+    "warm sparkle": {"mode": 4, "speed": 60, "brightness": 10,
                      "colors": [(255, 170, 60), (255, 130, 25), (255, 205, 130), (255, 110, 10)]},
-    "color fade": {"mode": 2, "speed": 30, "brightness": 70,
+    "color fade": {"mode": 2, "speed": 30, "brightness": 10,
                    "colors": [(255, 60, 60), (255, 160, 40), (255, 230, 80), (80, 230, 120),
                               (70, 200, 255), (110, 110, 255), (200, 90, 255)]},
 }
 
 
 def effect_frames(mode: int, colors: list) -> list:
-    """EFF packets: 0E 'EFF' mode count (index<<4 | n) then up to 3 RGB colours."""
+    """EFF packets: 0E 'EFF' mode count (index<<4 | n) then up to 3 GRB colours."""
     frames = [colors[i:i + 3] for i in range(0, len(colors), 3)]
     out = []
     for index, chunk in enumerate(frames):
@@ -65,7 +65,7 @@ def effect_frames(mode: int, colors: list) -> list:
         p[5] = len(colors)
         p[6] = (index << 4) | len(chunk)
         for n, c in enumerate(chunk):
-            p[7 + n * 3:10 + n * 3] = bytes(c)
+            p[7 + n * 3:10 + n * 3] = bytes([c[1], c[0], c[2]])   # G R B, like COLO
         out.append(encrypt(bytes(p)))
     return out
 
@@ -174,7 +174,7 @@ class Tree:
             await self._send([LIGHT(p["brightness"]), SPEED(p["speed"])])
         self.run(go()); self.is_on = True
 
-    def fire(self, mode: int = 2, speed: int = 40, brightness: int = 90):
+    def fire(self, mode: int = 2, speed: int = 40, brightness: int = 10):
         data = fire_picture()
         frames = []
         for i in range(0, len(data), 18):           # small frames work at any MTU
