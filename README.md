@@ -39,7 +39,7 @@ pip install -r requirements.txt
 python tree_bridge.py
 ```
 
-On Debian or Ubuntu, `bash install.sh` inside `bridge/` installs everything and runs the bridge as a service that starts at boot and restarts if it crashes. `bash mode.sh server` turns the machine into a quiet always-on box (no sleep, screen off after a minute, power saving, bridge running); `bash mode.sh desktop` puts it back to normal and stops the bridge; `bash mode.sh status` shows which mode it's in.
+On Debian or Ubuntu, `bash install.sh` inside `bridge/` installs everything and runs the bridge as a service that starts at boot and restarts if it crashes. `bash mode.sh server` turns the machine into a quiet always-on box (no sleep, screen off after 2 minutes, power saving, bridge running); `bash mode.sh desktop` puts it back to normal and stops the bridge; `bash mode.sh status` shows which mode it's in.
 
 Edit `bridge/config.toml` for the on/off times, the preset to start with, and the Alexa device names. Then say **"Alexa, discover devices"**. Each entry shows up as a smart plug: "Alexa, turn on Christmas tree", "Alexa, turn on ice sparkle". Turning any of them off turns the tree off.
 
