@@ -39,6 +39,8 @@ pip install -r requirements.txt
 python tree_bridge.py
 ```
 
+On Debian or Ubuntu, `bash install.sh` inside `bridge/` installs everything and runs the bridge as a service that starts at boot and restarts if it crashes. `bash low-power.sh` turns the machine into a quiet always-on box: no sleep, screen off after a minute, power saving on.
+
 Edit `bridge/config.toml` for the on/off times, the preset to start with, and the Alexa device names. Then say **"Alexa, discover devices"**. Each entry shows up as a smart plug: "Alexa, turn on Christmas tree", "Alexa, turn on ice sparkle". Turning any of them off turns the tree off.
 
 The tree accepts one Bluetooth connection at a time. The bridge connects only when it has something to send and lets go after 20 seconds, so the web page still works in between.

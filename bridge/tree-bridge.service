@@ -1,0 +1,14 @@
+[Unit]
+Description=Tree bridge (schedule + Alexa)
+After=network-online.target bluetooth.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=__DIR__
+ExecStart=__DIR__/.venv/bin/python __DIR__/tree_bridge.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
